@@ -1,6 +1,7 @@
 /* =====================================================================
    L O V E — Memory Vault Logic
-   IndexedDB storage + Leaflet/Esri map + live location autocomplete
+   IndexedDB local storage + Supabase shared vault (Auth, Storage, Realtime)
+   + Leaflet/Esri map + live location autocomplete
    ===================================================================== */
 
 (() => {
@@ -11,6 +12,11 @@
     const STORE_MEMORIES = 'memories';
     const STORE_SETTINGS = 'settings';
     const MAX_EXPORT_BYTES = 25 * 1024 * 1024;
+    const MAX_CLOUD_FILE_BYTES = 50 * 1024 * 1024;
+    const STORAGE_BUCKET = 'memory-media';
+    const SIGNED_URL_TTL = 3600;
+    const LS_SUPABASE_URL = 'love_supabase_url';
+    const LS_SUPABASE_KEY = 'love_supabase_key';
     const DEFAULT_CENTER = [12.8797, 121.7740];
 
     const DEFAULT_SETTINGS = {
@@ -32,6 +38,7 @@
     const state = {
         db: null,
         memories: [],
+        localMemoriesCount: 0,
         filtered: [],
         settings: { ...DEFAULT_SETTINGS },
         filter: 'all',
@@ -62,11 +69,23 @@
         suggestions: [],
         activeSuggestionIdx: -1,
         mapUnlocked: false,
-        lastMapTapTime: 0
+        lastMapTapTime: 0,
+        // Cloud sync state
+        supabase: null,
+        cloudConfig: { url: '', key: '', source: 'none' },
+        vault: null, // { vault_id, vault_name, display_name, partner_slot }
+        vaultMode: 'unlock',
+        authSlot: 'A',
+        connectedSlot: 'A',
+        realtimeChannel: null,
+        realtimeStatus: 'disconnected', // 'disconnected' | 'connecting' | 'live'
+        signedUrlCache: new Map(), // storagePath -> { url, expiresAt }
+        pendingSignedFetch: false,
+        recentSelfActionIds: new Set()
     };
 
     const els = {};
-    let uploadModal, viewerModal, settingsModal, deleteModal;
+    let uploadModal, viewerModal, settingsModal, deleteModal, vaultModal;
 
     document.addEventListener('DOMContentLoaded', async () => {
         cacheElements();
@@ -75,9 +94,10 @@
 
         try {
             state.db = await openDatabase();
-            await Promise.all([loadSettings(), loadMemories()]);
+            await Promise.all([loadLocalSettings(), loadLocalMemories()]);
             renderHero();
             applyFiltersAndRender();
+            await initCloudSync();
         } catch (err) {
             console.error('Initialization failed:', err);
             showToast('Could not open browser storage. Please try a modern browser.', 'danger');
@@ -87,9 +107,11 @@
     function cacheElements() {
         const ids = [
             'heroTitle', 'heroMessage', 'daysTogetherCount', 'daysTogetherDetail',
-            'statTotal', 'statPhotos', 'statVideos', 'statOther', 'footerCouple',
+            'statTotal', 'statPhotos', 'statVideos', 'statOther', 'footerCouple', 'footerStorageNote',
             'countAll', 'countPhoto', 'countVideo', 'countAudio', 'countNote', 'countFile', 'countFavorite',
             'filterPills', 'searchInput', 'sortSelect', 'viewGridBtn', 'viewTimelineBtn', 'viewMapBtn', 'navMapBtn',
+            'syncStatusBtn', 'syncDot', 'syncPillText',
+            'syncBanner', 'syncBannerIcon', 'syncBannerTitle', 'syncBannerText', 'syncBannerBtn',
             'emptyState', 'emptyTitle', 'emptyText', 'emptyUploadBtn', 'addSampleBtn',
             'memoryGrid', 'memoryTimeline', 'memoryMapSection', 'memoriesMap', 'mapLockToggleBtn',
             'mapSummaryText', 'fitMapPinsBtn', 'unpinnedLocations',
@@ -99,13 +121,26 @@
             'memoryTitle', 'titleHint', 'memoryDate', 'memoryLocation', 'locationAutocompleteWrap',
             'locationSuggestions', 'findLocationBtn', 'togglePickerMapBtn', 'clearPinBtn', 'pinStatus',
             'pickerMapWrapper', 'pickerMap', 'memoryCategory', 'memoryFavorite', 'memoryCaption',
-            'captionLabel', 'saveMemoryBtn',
+            'captionLabel', 'formPostingAsBtn', 'formPostingAsText', 'saveMemoryBtn',
             'viewerModal', 'viewerMediaContainer', 'viewerCategory', 'viewerTitle', 'viewerDate',
-            'viewerLocationBtn', 'viewerCaption', 'viewerMeta', 'viewerPrevBtn', 'viewerNextBtn',
+            'viewerAddedBy', 'viewerLocationBtn', 'viewerCaption', 'viewerMeta', 'viewerPrevBtn', 'viewerNextBtn',
             'viewerFavBtn', 'viewerDownloadBtn', 'viewerEditBtn', 'viewerDeleteBtn',
             'settingsModal', 'settingsForm', 'settingPartnerA', 'settingPartnerB', 'settingStartDate',
-            'settingMessage', 'storageText', 'storageBar', 'exportBackupBtn', 'importBackupInput',
-            'deleteModal', 'confirmDeleteBtn', 'toastContainer'
+            'settingMessage', 'storageText', 'storageBar', 'settingsSyncSummary', 'settingsOpenVaultBtn',
+            'exportBackupBtn', 'importBackupInput',
+            'vaultModal', 'vaultModalLabel', 'vaultModalSubtitle', 'vaultErrorBox',
+            'vaultConnectedPanel', 'vaultConnectedName', 'vaultRealtimeBadge', 'vaultConnectedMeta',
+            'vaultIdentityForm', 'connectedSlotABtn', 'connectedSlotBBtn', 'connectedDisplayName', 'saveIdentityBtn',
+            'migrateLocalBox', 'migrateLocalText', 'migrateLocalBtn',
+            'changeCodeForm', 'currentVaultCode', 'newVaultCode', 'changeCodeBtn',
+            'vaultRefreshBtn', 'vaultDisconnectBtn',
+            'vaultAuthPanel', 'vaultTabUnlock', 'vaultTabCreate', 'vaultAuthForm',
+            'authSlotABtn', 'authSlotBBtn', 'vaultDisplayName', 'vaultNameGroup', 'vaultNameInput',
+            'vaultPasscode', 'togglePasscodeVisBtn', 'vaultPasscodeHint', 'vaultConfirmGroup',
+            'vaultPasscodeConfirm', 'vaultAuthSubmitBtn',
+            'vaultConfigSection', 'toggleConfigFormBtn', 'supabaseConfigForm',
+            'configSupabaseUrl', 'configSupabaseKey', 'saveConfigBtn', 'clearConfigBtn',
+            'deleteModal', 'deleteModalText', 'confirmDeleteBtn', 'toastContainer'
         ];
         ids.forEach(id => { els[id] = document.getElementById(id); });
         els.mainContent = document.querySelector('main.container');
@@ -117,6 +152,7 @@
         viewerModal = new bootstrap.Modal(els.viewerModal);
         settingsModal = new bootstrap.Modal(els.settingsModal);
         deleteModal = new bootstrap.Modal(els.deleteModal);
+        vaultModal = new bootstrap.Modal(els.vaultModal);
 
         els.uploadModal.addEventListener('hidden.bs.modal', resetUploadForm);
         els.uploadModal.addEventListener('shown.bs.modal', () => {
@@ -129,11 +165,17 @@
             els.viewerMediaContainer.innerHTML = '';
             state.viewingId = null;
         });
+        els.vaultModal.addEventListener('hidden.bs.modal', () => {
+            hideVaultError();
+            els.vaultPasscode.value = '';
+            els.vaultPasscodeConfirm.value = '';
+        });
         window.addEventListener('beforeunload', () => {
             revokeUrlList('galleryUrls');
             revokeUrlList('previewUrls');
             revokeUrlList('mapPopupUrls');
             revokeSingleUrl('viewerUrl');
+            teardownRealtime();
         });
     }
 
@@ -278,6 +320,9 @@
         els.viewerDeleteBtn.addEventListener('click', () => {
             if (!state.viewingId) return;
             state.deletingId = state.viewingId;
+            els.deleteModalText.textContent = isCloudReady()
+                ? 'This will permanently remove this memory for both of you.'
+                : 'This will permanently remove it from this browser.';
             deleteModal.show();
         });
         els.viewerLocationBtn.addEventListener('click', () => {
@@ -304,6 +349,47 @@
         els.settingsForm.addEventListener('submit', handleSaveSettings);
         els.exportBackupBtn.addEventListener('click', exportBackup);
         els.importBackupInput.addEventListener('change', importBackup);
+
+        // Cloud Sync / Shared Vault actions
+        els.syncStatusBtn.addEventListener('click', openVaultModal);
+        els.syncBannerBtn.addEventListener('click', openVaultModal);
+        els.settingsOpenVaultBtn.addEventListener('click', () => {
+            settingsModal.hide();
+            openVaultModal();
+        });
+        els.formPostingAsBtn.addEventListener('click', () => {
+            uploadModal.hide();
+            openVaultModal();
+        });
+        els.vaultTabUnlock.addEventListener('click', () => setVaultMode('unlock'));
+        els.vaultTabCreate.addEventListener('click', () => setVaultMode('create'));
+        els.authSlotABtn.addEventListener('click', () => setAuthSlot('A'));
+        els.authSlotBBtn.addEventListener('click', () => setAuthSlot('B'));
+        els.connectedSlotABtn.addEventListener('click', () => setConnectedSlot('A'));
+        els.connectedSlotBBtn.addEventListener('click', () => setConnectedSlot('B'));
+        els.togglePasscodeVisBtn.addEventListener('click', togglePasscodeVisibility);
+        els.vaultAuthForm.addEventListener('submit', handleVaultAuthSubmit);
+        els.vaultIdentityForm.addEventListener('submit', handleSaveIdentity);
+        els.changeCodeForm.addEventListener('submit', handleChangeVaultPasscode);
+        els.migrateLocalBtn.addEventListener('click', migrateLocalMemoriesToCloud);
+        els.vaultRefreshBtn.addEventListener('click', async () => {
+            if (!isCloudReady()) return;
+            els.vaultRefreshBtn.disabled = true;
+            try {
+                await loadCloudData();
+                showToast('Synced latest memories!', 'success');
+            } catch (err) {
+                showToast(getErrorMessage(err, 'Could not refresh memories.'), 'danger');
+            } finally {
+                els.vaultRefreshBtn.disabled = false;
+            }
+        });
+        els.vaultDisconnectBtn.addEventListener('click', handleLockVault);
+        els.toggleConfigFormBtn.addEventListener('click', () => {
+            els.supabaseConfigForm.classList.toggle('d-none');
+        });
+        els.supabaseConfigForm.addEventListener('submit', handleSaveSupabaseConfig);
+        els.clearConfigBtn.addEventListener('click', handleClearSupabaseConfig);
     }
 
     /* ==================== IndexedDB ==================== */
@@ -340,13 +426,720 @@
     const idbPut = (store, val) => idbRequest(store, 'readwrite', s => s.put(val));
     const idbDelete = (store, key) => idbRequest(store, 'readwrite', s => s.delete(key));
 
-    async function loadMemories() {
-        state.memories = await idbGetAll(STORE_MEMORIES);
+    async function loadLocalMemories() {
+        const rows = await idbGetAll(STORE_MEMORIES);
+        state.localMemoriesCount = rows.length;
+        if (!isCloudReady()) state.memories = rows;
     }
 
-    async function loadSettings() {
+    async function loadLocalSettings() {
         const saved = await idbGet(STORE_SETTINGS, 'profile');
-        state.settings = saved ? { ...DEFAULT_SETTINGS, ...saved } : { ...DEFAULT_SETTINGS };
+        if (!isCloudReady()) {
+            state.settings = saved ? { ...DEFAULT_SETTINGS, ...saved } : { ...DEFAULT_SETTINGS };
+        }
+    }
+
+    /* ==================== Supabase Cloud Sync ==================== */
+    function isCloudReady() {
+        return Boolean(state.supabase && state.vault?.vault_id);
+    }
+
+    function readSupabaseConfig() {
+        const fileUrl = (window.LOVE_CONFIG?.supabaseUrl || '').trim().replace(/\/+$/, '');
+        const fileKey = (window.LOVE_CONFIG?.supabaseAnonKey || '').trim();
+        if (fileUrl && fileKey) {
+            return { url: fileUrl, key: fileKey, source: 'file' };
+        }
+        const savedUrl = (localStorage.getItem(LS_SUPABASE_URL) || '').trim().replace(/\/+$/, '');
+        const savedKey = (localStorage.getItem(LS_SUPABASE_KEY) || '').trim();
+        if (savedUrl && savedKey) {
+            return { url: savedUrl, key: savedKey, source: 'local' };
+        }
+        return { url: '', key: '', source: 'none' };
+    }
+
+    async function initCloudSync() {
+        state.cloudConfig = readSupabaseConfig();
+        state.supabase = null;
+        state.vault = null;
+        state.realtimeStatus = 'disconnected';
+        teardownRealtime();
+
+        if (state.cloudConfig.source === 'none') {
+            updateSyncUI();
+            return;
+        }
+
+        if (!window.supabase?.createClient) {
+            console.warn('Supabase SDK failed to load.');
+            updateSyncUI();
+            return;
+        }
+
+        try {
+            state.supabase = window.supabase.createClient(state.cloudConfig.url, state.cloudConfig.key, {
+                auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
+            });
+            state.realtimeStatus = 'connecting';
+            updateSyncUI();
+
+            const { data: sessionData } = await state.supabase.auth.getSession();
+            if (sessionData?.session) {
+                const { data: vaultInfo, error } = await state.supabase.rpc('get_my_vault');
+                if (!error && vaultInfo?.vault_id) {
+                    state.vault = vaultInfo;
+                    await loadCloudData();
+                    subscribeToVaultRealtime();
+                    return;
+                }
+            }
+            state.realtimeStatus = 'disconnected';
+            updateSyncUI();
+        } catch (err) {
+            console.warn('Cloud sync initialization skipped:', err);
+            state.realtimeStatus = 'disconnected';
+            updateSyncUI();
+        }
+    }
+
+    async function ensureAnonSession() {
+        const { data: existing } = await state.supabase.auth.getSession();
+        if (existing?.session) return existing.session;
+        const { data, error } = await state.supabase.auth.signInAnonymously();
+        if (error) {
+            if (/anonymous/i.test(error.message || '')) {
+                throw new Error('Anonymous Sign-Ins are disabled in Supabase. Go to Authentication → Providers → Anonymous Sign-Ins and turn it ON.');
+            }
+            throw error;
+        }
+        return data.session;
+    }
+
+    async function loadCloudData() {
+        if (!isCloudReady()) return;
+        const vaultId = state.vault.vault_id;
+
+        const [settingsRes, memoriesRes, localRows] = await Promise.all([
+            state.supabase.from('vault_settings').select('*').eq('vault_id', vaultId).maybeSingle(),
+            state.supabase.from('memories').select('*').eq('vault_id', vaultId).order('date', { ascending: false }).order('created_at', { ascending: false }),
+            idbGetAll(STORE_MEMORIES)
+        ]);
+
+        if (settingsRes.error) throw settingsRes.error;
+        if (memoriesRes.error) throw memoriesRes.error;
+
+        state.localMemoriesCount = localRows.length;
+
+        if (settingsRes.data) {
+            state.settings = mapCloudSettings(settingsRes.data);
+        }
+
+        state.memories = (memoriesRes.data || []).map(mapCloudMemory);
+        renderHero();
+        applyFiltersAndRender();
+        updateSyncUI();
+        await ensureSignedUrls(state.memories);
+    }
+
+    function mapCloudSettings(row) {
+        return {
+            key: 'profile',
+            partnerA: row.partner_a || 'Me',
+            partnerB: row.partner_b || 'My Love',
+            startDate: row.start_date || '',
+            message: row.message || DEFAULT_SETTINGS.message
+        };
+    }
+
+    function mapCloudMemory(row) {
+        return {
+            id: row.id,
+            title: row.title || 'Untitled Memory',
+            caption: row.caption || '',
+            date: row.date || getTodayISO(),
+            location: row.location || '',
+            lat: hasCoords(row.lat, row.lng) ? Number(row.lat) : null,
+            lng: hasCoords(row.lat, row.lng) ? Number(row.lng) : null,
+            category: row.category || 'Special',
+            fileType: row.file_type || 'note',
+            mimeType: row.mime_type || 'text/plain',
+            fileName: row.file_name || '',
+            fileSize: Number(row.file_size || 0),
+            storagePath: row.storage_path || null,
+            blob: null,
+            favorite: Boolean(row.favorite),
+            addedBy: row.added_by || '',
+            createdAt: Number(row.created_at || Date.now())
+        };
+    }
+
+    function memoryToCloudRow(mem) {
+        return {
+            id: mem.id,
+            vault_id: state.vault.vault_id,
+            title: mem.title || 'Untitled Memory',
+            caption: mem.caption || '',
+            date: mem.date || getTodayISO(),
+            location: mem.location || '',
+            lat: hasCoords(mem.lat, mem.lng) ? Number(mem.lat) : null,
+            lng: hasCoords(mem.lat, mem.lng) ? Number(mem.lng) : null,
+            category: mem.category || 'Special',
+            file_type: mem.fileType || 'note',
+            mime_type: mem.mimeType || 'text/plain',
+            file_name: mem.fileName || '',
+            file_size: Number(mem.fileSize || 0),
+            storage_path: mem.storagePath || null,
+            favorite: Boolean(mem.favorite),
+            added_by: mem.addedBy || '',
+            created_at: Number(mem.createdAt || Date.now()),
+            updated_at: new Date().toISOString()
+        };
+    }
+
+    function getCachedSignedUrl(storagePath) {
+        if (!storagePath) return null;
+        const entry = state.signedUrlCache.get(storagePath);
+        if (!entry) return null;
+        if (entry.expiresAt - Date.now() < 5 * 60 * 1000) return null;
+        return entry.url;
+    }
+
+    async function ensureSignedUrls(memoriesList) {
+        if (!isCloudReady() || state.pendingSignedFetch) return;
+        const paths = [...new Set(
+            memoriesList
+                .filter(m => m.storagePath && !getCachedSignedUrl(m.storagePath))
+                .map(m => m.storagePath)
+        )];
+        if (!paths.length) return;
+
+        state.pendingSignedFetch = true;
+        try {
+            const chunkSize = 100;
+            let added = false;
+            for (let i = 0; i < paths.length; i += chunkSize) {
+                const slice = paths.slice(i, i + chunkSize);
+                const { data, error } = await state.supabase.storage
+                    .from(STORAGE_BUCKET)
+                    .createSignedUrls(slice, SIGNED_URL_TTL);
+                if (error || !Array.isArray(data)) continue;
+                const expiresAt = Date.now() + SIGNED_URL_TTL * 1000;
+                data.forEach(item => {
+                    if (item.path && item.signedUrl) {
+                        state.signedUrlCache.set(item.path, { url: item.signedUrl, expiresAt });
+                        added = true;
+                    }
+                });
+            }
+            if (added) {
+                renderMemories();
+                if (state.viewingId) {
+                    const current = state.memories.find(m => m.id === state.viewingId);
+                    if (current && els.viewerModal.classList.contains('show')) renderViewerContent(current);
+                }
+            }
+        } catch (err) {
+            console.warn('Could not load signed media URLs:', err);
+        } finally {
+            state.pendingSignedFetch = false;
+        }
+    }
+
+    async function getFreshSignedUrl(storagePath) {
+        const cached = getCachedSignedUrl(storagePath);
+        if (cached) return cached;
+        if (!isCloudReady() || !storagePath) return null;
+        const { data, error } = await state.supabase.storage
+            .from(STORAGE_BUCKET)
+            .createSignedUrl(storagePath, SIGNED_URL_TTL);
+        if (error || !data?.signedUrl) return null;
+        state.signedUrlCache.set(storagePath, {
+            url: data.signedUrl,
+            expiresAt: Date.now() + SIGNED_URL_TTL * 1000
+        });
+        return data.signedUrl;
+    }
+
+    function getMediaUrlForThumb(mem, bucket = 'galleryUrls') {
+        if (mem.blob) return trackUrl(bucket, mem.blob);
+        if (mem.storagePath) return getCachedSignedUrl(mem.storagePath);
+        return null;
+    }
+
+    function sanitizeStorageFileName(name = 'file') {
+        const cleaned = String(name).replace(/[^a-zA-Z0-9._-]/g, '_').replace(/_+/g, '_');
+        return (cleaned || 'file').slice(-120);
+    }
+
+    async function uploadMediaToCloud(file, memoryId) {
+        if (file.size > MAX_CLOUD_FILE_BYTES) {
+            throw new Error(`"${file.name}" is larger than 50 MB (Supabase free tier upload limit).`);
+        }
+        const safeName = sanitizeStorageFileName(file.name);
+        const path = `${state.vault.vault_id}/${memoryId}/${safeName}`;
+        const { error } = await state.supabase.storage
+            .from(STORAGE_BUCKET)
+            .upload(path, file, {
+                contentType: file.type || 'application/octet-stream',
+                upsert: true
+            });
+        if (error) throw error;
+        return path;
+    }
+
+    function markSelfAction(id) {
+        state.recentSelfActionIds.add(id);
+        setTimeout(() => state.recentSelfActionIds.delete(id), 8000);
+    }
+
+    function teardownRealtime() {
+        if (state.realtimeChannel && state.supabase) {
+            try { state.supabase.removeChannel(state.realtimeChannel); } catch (_) {}
+        }
+        state.realtimeChannel = null;
+    }
+
+    function subscribeToVaultRealtime() {
+        teardownRealtime();
+        if (!isCloudReady()) return;
+
+        const vaultId = state.vault.vault_id;
+        state.realtimeStatus = 'connecting';
+        updateSyncUI();
+
+        state.realtimeChannel = state.supabase
+            .channel(`vault-${vaultId}`)
+            .on(
+                'postgres_changes',
+                { event: '*', schema: 'public', table: 'memories', filter: `vault_id=eq.${vaultId}` },
+                async (payload) => {
+                    if (payload.eventType === 'INSERT' && payload.new) {
+                        const incoming = mapCloudMemory(payload.new);
+                        if (!state.memories.some(m => m.id === incoming.id)) {
+                            state.memories.unshift(incoming);
+                            applyFiltersAndRender();
+                            await ensureSignedUrls([incoming]);
+                            if (!state.recentSelfActionIds.has(incoming.id)) {
+                                const who = incoming.addedBy || 'Your partner';
+                                showToast(`${who} added "${incoming.title}"`, 'success');
+                            }
+                        }
+                    } else if (payload.eventType === 'UPDATE' && payload.new) {
+                        const updated = mapCloudMemory(payload.new);
+                        const idx = state.memories.findIndex(m => m.id === updated.id);
+                        if (idx !== -1) state.memories[idx] = updated;
+                        else state.memories.unshift(updated);
+                        applyFiltersAndRender();
+                        await ensureSignedUrls([updated]);
+                        if (state.viewingId === updated.id && els.viewerModal.classList.contains('show')) {
+                            renderViewerContent(updated);
+                        }
+                    } else if (payload.eventType === 'DELETE' && payload.old?.id) {
+                        const delId = payload.old.id;
+                        const removed = state.memories.find(m => m.id === delId);
+                        if (removed?.storagePath) state.signedUrlCache.delete(removed.storagePath);
+                        state.memories = state.memories.filter(m => m.id !== delId);
+                        if (state.viewingId === delId) viewerModal.hide();
+                        applyFiltersAndRender();
+                        if (removed && !state.recentSelfActionIds.has(delId)) {
+                            showToast(`"${removed.title}" was removed.`, 'warning');
+                        }
+                    }
+                }
+            )
+            .on(
+                'postgres_changes',
+                { event: '*', schema: 'public', table: 'vault_settings', filter: `vault_id=eq.${vaultId}` },
+                (payload) => {
+                    if (payload.new) {
+                        state.settings = mapCloudSettings(payload.new);
+                        renderHero();
+                        updateIdentityChipLabels();
+                    }
+                }
+            )
+            .subscribe((status) => {
+                if (status === 'SUBSCRIBED') state.realtimeStatus = 'live';
+                else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') state.realtimeStatus = 'disconnected';
+                updateSyncUI();
+            });
+    }
+
+    function updateSyncUI() {
+        const hasConfig = state.cloudConfig.source !== 'none';
+        const connected = isCloudReady();
+        const isLive = connected && state.realtimeStatus === 'live';
+
+        els.syncDot.className = 'sync-dot';
+        els.syncStatusBtn.classList.toggle('is-live', isLive);
+
+        if (connected) {
+            els.syncDot.classList.add(isLive ? 'is-live' : 'is-connecting');
+            const name = state.vault.display_name || 'Shared';
+            els.syncPillText.textContent = isLive ? `Live · ${name}` : 'Syncing...';
+            els.syncBanner.classList.add('d-none');
+            els.footerStorageNote.innerHTML = `<i class="bi bi-cloud-check text-accent me-1"></i>Synced privately with Supabase (${escapeHtml(state.vault.vault_name || 'Shared Vault')})`;
+            els.settingsSyncSummary.textContent = `${isLive ? 'Live sync active' : 'Connected'} · as ${name}`;
+            els.formPostingAsBtn.classList.remove('d-none');
+            els.formPostingAsText.textContent = `Posting as ${name}`;
+        } else if (hasConfig) {
+            els.syncDot.classList.add('is-locked');
+            els.syncPillText.textContent = 'Unlock Vault';
+            els.syncBanner.classList.remove('d-none');
+            els.syncBannerIcon.className = 'bi bi-lock-fill';
+            els.syncBannerTitle.textContent = 'Unlock your shared scrapbook';
+            els.syncBannerText.textContent = 'Enter your shared secret code so every memory you add shows up live for your partner, and vice versa.';
+            els.syncBannerBtn.textContent = 'Unlock Vault';
+            els.footerStorageNote.innerHTML = '<i class="bi bi-shield-lock me-1"></i>Stored locally until you unlock your shared vault';
+            els.settingsSyncSummary.textContent = 'Locked — enter secret code to sync';
+            els.formPostingAsBtn.classList.add('d-none');
+        } else {
+            els.syncPillText.textContent = 'Connect Sync';
+            els.syncBanner.classList.remove('d-none');
+            els.syncBannerIcon.className = 'bi bi-cloud-heart';
+            els.syncBannerTitle.textContent = 'Share this scrapbook live with your partner';
+            els.syncBannerText.textContent = 'Connect your free Supabase project once so whenever you add a memory, she sees it immediately (and vice versa).';
+            els.syncBannerBtn.textContent = 'Set Up Sync';
+            els.footerStorageNote.innerHTML = '<i class="bi bi-shield-lock me-1"></i>Stored locally in your browser (IndexedDB)';
+            els.settingsSyncSummary.textContent = 'Local only — click Manage to connect';
+            els.formPostingAsBtn.classList.add('d-none');
+        }
+
+        updateIdentityChipLabels();
+        renderVaultModalState();
+    }
+
+    function updateIdentityChipLabels() {
+        const nameA = state.settings.partnerA?.trim() || 'Me';
+        const nameB = state.settings.partnerB?.trim() || 'My Love';
+        els.authSlotABtn.textContent = nameA;
+        els.authSlotBBtn.textContent = nameB;
+        els.connectedSlotABtn.textContent = nameA;
+        els.connectedSlotBBtn.textContent = nameB;
+    }
+
+    function renderVaultModalState() {
+        const hasConfig = state.cloudConfig.source !== 'none';
+        const connected = isCloudReady();
+
+        els.vaultConnectedPanel.classList.toggle('d-none', !connected);
+        els.vaultAuthPanel.classList.toggle('d-none', connected || !hasConfig);
+
+        // Connection settings form visibility
+        els.configSupabaseUrl.value = state.cloudConfig.url || '';
+        els.configSupabaseKey.value = state.cloudConfig.key || '';
+        els.clearConfigBtn.classList.toggle('d-none', state.cloudConfig.source !== 'local');
+
+        if (hasConfig) {
+            els.toggleConfigFormBtn.classList.remove('d-none');
+            els.supabaseConfigForm.classList.add('d-none');
+        } else {
+            els.toggleConfigFormBtn.classList.add('d-none');
+            els.supabaseConfigForm.classList.remove('d-none');
+        }
+
+        if (connected) {
+            els.vaultModalLabel.textContent = state.vault.vault_name || 'Shared Couple Vault';
+            els.vaultModalSubtitle.textContent = 'Both of you see every update in real time';
+            els.vaultConnectedName.textContent = state.vault.vault_name || 'Our Scrapbook';
+            const isLive = state.realtimeStatus === 'live';
+            els.vaultRealtimeBadge.classList.toggle('is-offline', !isLive);
+            els.vaultRealtimeBadge.innerHTML = `<span class="sync-dot ${isLive ? 'is-live' : 'is-connecting'}"></span>${isLive ? 'Live' : 'Connecting'}`;
+            els.vaultConnectedMeta.textContent = `Signed in as ${state.vault.display_name} · Share your secret code with your partner to join.`;
+
+            state.connectedSlot = state.vault.partner_slot === 'B' ? 'B' : 'A';
+            els.connectedSlotABtn.classList.toggle('active', state.connectedSlot === 'A');
+            els.connectedSlotBBtn.classList.toggle('active', state.connectedSlot === 'B');
+            els.connectedDisplayName.value = state.vault.display_name || '';
+
+            const showMigrate = state.localMemoriesCount > 0;
+            els.migrateLocalBox.classList.toggle('d-none', !showMigrate);
+            if (showMigrate) {
+                els.migrateLocalText.textContent = `Found ${state.localMemoriesCount} local ${state.localMemoriesCount === 1 ? 'memory' : 'memories'} in this browser. Upload any missing ones to the shared vault.`;
+            }
+        } else if (hasConfig) {
+            els.vaultModalLabel.textContent = 'Shared Couple Vault';
+            els.vaultModalSubtitle.textContent = 'Enter your secret code to sync memories with your partner';
+            setVaultMode(state.vaultMode);
+        } else {
+            els.vaultModalLabel.textContent = 'Connect Cloud Sync';
+            els.vaultModalSubtitle.textContent = 'Link a free Supabase project so both devices stay in sync';
+        }
+    }
+
+    function openVaultModal() {
+        hideVaultError();
+        updateIdentityChipLabels();
+        renderVaultModalState();
+        if (!isCloudReady() && !els.vaultDisplayName.value.trim()) {
+            els.vaultDisplayName.value = state.authSlot === 'B'
+                ? (state.settings.partnerB || 'My Love')
+                : (state.settings.partnerA || 'Me');
+        }
+        vaultModal.show();
+    }
+
+    function setVaultMode(mode) {
+        state.vaultMode = mode === 'create' ? 'create' : 'unlock';
+        const isCreate = state.vaultMode === 'create';
+        els.vaultTabUnlock.classList.toggle('active', !isCreate);
+        els.vaultTabCreate.classList.toggle('active', isCreate);
+        els.vaultNameGroup.classList.toggle('d-none', !isCreate);
+        els.vaultConfirmGroup.classList.toggle('d-none', !isCreate);
+        els.vaultPasscodeConfirm.required = isCreate;
+        els.vaultPasscode.autocomplete = isCreate ? 'new-password' : 'current-password';
+        els.vaultPasscodeHint.textContent = isCreate
+            ? 'Pick a secret code (6+ characters) and send it to your partner so they can unlock this same vault.'
+            : 'Enter the secret code you and your partner created.';
+        els.vaultAuthSubmitBtn.innerHTML = isCreate
+            ? '<i class="bi bi-stars me-2"></i>Create Shared Vault'
+            : '<i class="bi bi-unlock-fill me-2"></i>Unlock Shared Vault';
+        hideVaultError();
+    }
+
+    function setAuthSlot(slot) {
+        state.authSlot = slot === 'B' ? 'B' : 'A';
+        els.authSlotABtn.classList.toggle('active', state.authSlot === 'A');
+        els.authSlotBBtn.classList.toggle('active', state.authSlot === 'B');
+        els.vaultDisplayName.value = state.authSlot === 'B'
+            ? (state.settings.partnerB || 'My Love')
+            : (state.settings.partnerA || 'Me');
+    }
+
+    function setConnectedSlot(slot) {
+        state.connectedSlot = slot === 'B' ? 'B' : 'A';
+        els.connectedSlotABtn.classList.toggle('active', state.connectedSlot === 'A');
+        els.connectedSlotBBtn.classList.toggle('active', state.connectedSlot === 'B');
+        els.connectedDisplayName.value = state.connectedSlot === 'B'
+            ? (state.settings.partnerB || 'My Love')
+            : (state.settings.partnerA || 'Me');
+    }
+
+    function togglePasscodeVisibility() {
+        const isPwd = els.vaultPasscode.type === 'password';
+        els.vaultPasscode.type = isPwd ? 'text' : 'password';
+        els.vaultPasscodeConfirm.type = isPwd ? 'text' : 'password';
+        els.togglePasscodeVisBtn.innerHTML = `<i class="bi ${isPwd ? 'bi-eye-slash' : 'bi-eye'}"></i>`;
+    }
+
+    function showVaultError(message) {
+        els.vaultErrorBox.textContent = message;
+        els.vaultErrorBox.classList.remove('d-none');
+    }
+
+    function hideVaultError() {
+        els.vaultErrorBox.classList.add('d-none');
+        els.vaultErrorBox.textContent = '';
+    }
+
+    async function handleVaultAuthSubmit(e) {
+        e.preventDefault();
+        hideVaultError();
+        if (!state.supabase) {
+            showVaultError('Please connect your Supabase project URL and key first.');
+            return;
+        }
+
+        const passcode = els.vaultPasscode.value.trim();
+        const displayName = capitalizeFirst(els.vaultDisplayName.value.trim()) || (state.authSlot === 'B' ? 'My Love' : 'Me');
+        const vaultName = capitalizeFirst(els.vaultNameInput.value.trim()) || 'Our Scrapbook';
+
+        if (passcode.length < 6) {
+            showVaultError('Secret code must be at least 6 characters.');
+            return;
+        }
+        if (state.vaultMode === 'create' && passcode !== els.vaultPasscodeConfirm.value.trim()) {
+            showVaultError('The two secret codes do not match.');
+            return;
+        }
+
+        els.vaultAuthSubmitBtn.disabled = true;
+        const originalHtml = els.vaultAuthSubmitBtn.innerHTML;
+        els.vaultAuthSubmitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Connecting...';
+
+        try {
+            await ensureAnonSession();
+            const rpcName = state.vaultMode === 'create' ? 'create_vault' : 'join_vault';
+            const params = state.vaultMode === 'create'
+                ? { p_passcode: passcode, p_display_name: displayName, p_partner_slot: state.authSlot, p_vault_name: vaultName }
+                : { p_passcode: passcode, p_display_name: displayName, p_partner_slot: state.authSlot };
+
+            const { data, error } = await state.supabase.rpc(rpcName, params);
+            if (error) throw error;
+
+            state.vault = data;
+            state.signedUrlCache.clear();
+            await loadCloudData();
+            subscribeToVaultRealtime();
+
+            els.vaultPasscode.value = '';
+            els.vaultPasscodeConfirm.value = '';
+            showToast(
+                state.vaultMode === 'create'
+                    ? 'Shared vault created! Send your secret code to your partner.'
+                    : `Unlocked! Welcome back, ${data.display_name}.`,
+                'success'
+            );
+            if (state.localMemoriesCount === 0) vaultModal.hide();
+        } catch (err) {
+            showVaultError(getErrorMessage(err, 'Could not unlock vault. Check your Supabase setup and secret code.'));
+        } finally {
+            els.vaultAuthSubmitBtn.disabled = false;
+            els.vaultAuthSubmitBtn.innerHTML = originalHtml;
+        }
+    }
+
+    async function handleSaveIdentity(e) {
+        e.preventDefault();
+        hideVaultError();
+        if (!isCloudReady()) return;
+
+        const displayName = capitalizeFirst(els.connectedDisplayName.value.trim()) || (state.connectedSlot === 'B' ? 'My Love' : 'Me');
+        els.saveIdentityBtn.disabled = true;
+        try {
+            const { data, error } = await state.supabase.rpc('update_my_identity', {
+                p_vault_id: state.vault.vault_id,
+                p_display_name: displayName,
+                p_partner_slot: state.connectedSlot
+            });
+            if (error) throw error;
+            state.vault = { ...state.vault, ...data };
+            updateSyncUI();
+            showToast(`Now posting as ${data.display_name}.`, 'success');
+        } catch (err) {
+            showVaultError(getErrorMessage(err, 'Could not update your name.'));
+        } finally {
+            els.saveIdentityBtn.disabled = false;
+        }
+    }
+
+    async function handleChangeVaultPasscode(e) {
+        e.preventDefault();
+        hideVaultError();
+        if (!isCloudReady()) return;
+
+        const currentCode = els.currentVaultCode.value.trim();
+        const newCode = els.newVaultCode.value.trim();
+        if (newCode.length < 6) {
+            showVaultError('New secret code must be at least 6 characters.');
+            return;
+        }
+
+        els.changeCodeBtn.disabled = true;
+        try {
+            const { error } = await state.supabase.rpc('change_vault_passcode', {
+                p_vault_id: state.vault.vault_id,
+                p_current_passcode: currentCode,
+                p_new_passcode: newCode
+            });
+            if (error) throw error;
+            els.changeCodeForm.reset();
+            showToast('Secret code updated! Let your partner know the new code.', 'success');
+        } catch (err) {
+            showVaultError(getErrorMessage(err, 'Could not update secret code.'));
+        } finally {
+            els.changeCodeBtn.disabled = false;
+        }
+    }
+
+    async function migrateLocalMemoriesToCloud() {
+        if (!isCloudReady()) return;
+        const localRows = await idbGetAll(STORE_MEMORIES);
+        const existingIds = new Set(state.memories.map(m => m.id));
+        const toUpload = localRows.filter(m => !existingIds.has(m.id));
+
+        if (!toUpload.length) {
+            showToast('All local memories are already in your shared vault!', 'success');
+            els.migrateLocalBox.classList.add('d-none');
+            return;
+        }
+
+        els.migrateLocalBtn.disabled = true;
+        let uploaded = 0;
+        let failed = 0;
+
+        try {
+            for (let i = 0; i < toUpload.length; i++) {
+                const mem = toUpload[i];
+                els.migrateLocalBtn.textContent = `${i + 1}/${toUpload.length}...`;
+                try {
+                    let storagePath = null;
+                    if (mem.blob) {
+                        storagePath = await uploadMediaToCloud(mem.blob, mem.id);
+                    }
+                    const row = memoryToCloudRow({
+                        ...mem,
+                        storagePath,
+                        addedBy: mem.addedBy || state.vault.display_name
+                    });
+                    markSelfAction(mem.id);
+                    const { error } = await state.supabase.from('memories').upsert(row);
+                    if (error) throw error;
+                    uploaded++;
+                } catch (err) {
+                    console.warn('Migration failed for', mem.title, err);
+                    failed++;
+                }
+            }
+            await loadCloudData();
+            showToast(
+                failed > 0
+                    ? `Uploaded ${uploaded} memories (${failed} failed).`
+                    : `Uploaded ${uploaded} local ${uploaded === 1 ? 'memory' : 'memories'} to your shared vault!`,
+                failed > 0 ? 'warning' : 'success'
+            );
+        } finally {
+            els.migrateLocalBtn.disabled = false;
+            els.migrateLocalBtn.textContent = 'Upload';
+        }
+    }
+
+    async function handleLockVault() {
+        teardownRealtime();
+        try {
+            if (state.supabase) await state.supabase.auth.signOut();
+        } catch (_) {}
+        state.vault = null;
+        state.realtimeStatus = 'disconnected';
+        state.signedUrlCache.clear();
+        await Promise.all([loadLocalSettings(), loadLocalMemories()]);
+        renderHero();
+        applyFiltersAndRender();
+        updateSyncUI();
+        showToast('Vault locked on this device.', 'success');
+    }
+
+    async function handleSaveSupabaseConfig(e) {
+        e.preventDefault();
+        hideVaultError();
+        const url = els.configSupabaseUrl.value.trim().replace(/\/+$/, '');
+        const key = els.configSupabaseKey.value.trim();
+
+        if (!url || !key) {
+            showVaultError('Enter both your Supabase Project URL and Publishable / anon key.');
+            return;
+        }
+        if (!/^https?:\/\/.+/i.test(url)) {
+            showVaultError('Project URL must start with https:// (e.g., https://xxxx.supabase.co).');
+            return;
+        }
+
+        localStorage.setItem(LS_SUPABASE_URL, url);
+        localStorage.setItem(LS_SUPABASE_KEY, key);
+        await initCloudSync();
+        showToast('Supabase connection saved! Now unlock or create your shared vault.', 'success');
+    }
+
+    async function handleClearSupabaseConfig() {
+        localStorage.removeItem(LS_SUPABASE_URL);
+        localStorage.removeItem(LS_SUPABASE_KEY);
+        await handleLockVault();
+        await initCloudSync();
+        showToast('Cleared saved connection settings.', 'success');
+    }
+
+    function getErrorMessage(err, fallback = 'Something went wrong.') {
+        return err?.message || err?.error_description || fallback;
     }
 
     /* ==================== Hero & Counts ==================== */
@@ -452,7 +1245,9 @@
             els.emptyTitle.textContent = hasAny ? 'No matching memories' : 'Start filling our memory book';
             els.emptyText.textContent = hasAny
                 ? 'Try another filter or clear your search to see everything again.'
-                : 'Upload your favorite photos, videos, voice messages, documents, or sweet notes. Everything saves privately right in this browser.';
+                : (isCloudReady()
+                    ? 'Upload your favorite photos, videos, voice messages, documents, or sweet notes. Every memory appears live for both of you.'
+                    : 'Upload your favorite photos, videos, voice messages, documents, or sweet notes. Everything saves privately right in this browser.');
             els.addSampleBtn.classList.toggle('d-none', hasAny);
 
             els.memoryMapSection.classList.toggle('d-none', !mapFirst);
@@ -482,13 +1277,17 @@
         const meta = TYPE_META[m.fileType] || TYPE_META.file;
         let inner = '';
 
-        if (m.fileType === 'photo' && m.blob) {
-            inner = `<img src="${trackUrl('galleryUrls', m.blob)}" alt="${escapeHtml(m.title)}" class="memory-thumb" loading="lazy">`;
-        } else if (m.fileType === 'video' && m.blob) {
-            inner = `
-                <video src="${trackUrl('galleryUrls', m.blob)}#t=0.2" class="memory-thumb" muted playsinline preload="metadata"></video>
-                <div class="video-badge-center"><span class="video-play-circle"><i class="bi bi-play-fill"></i></span></div>
-            `;
+        if (m.fileType === 'photo' && (m.blob || m.storagePath)) {
+            const url = getMediaUrlForThumb(m, 'galleryUrls');
+            inner = url
+                ? `<img src="${url}" alt="${escapeHtml(m.title)}" class="memory-thumb" loading="lazy">`
+                : `<div class="media-loading-shimmer"><i class="bi bi-image"></i></div>`;
+        } else if (m.fileType === 'video' && (m.blob || m.storagePath)) {
+            const url = getMediaUrlForThumb(m, 'galleryUrls');
+            inner = url
+                ? `<video src="${url}#t=0.2" class="memory-thumb" muted playsinline preload="metadata"></video>
+                   <div class="video-badge-center"><span class="video-play-circle"><i class="bi bi-play-fill"></i></span></div>`
+                : `<div class="media-loading-shimmer"><i class="bi bi-camera-video"></i></div>`;
         } else if (m.fileType === 'audio') {
             inner = `
                 <div class="memory-thumb-placeholder thumb-audio">
@@ -538,7 +1337,12 @@
                         </div>
                         <h3 class="memory-title">${escapeHtml(m.title)}</h3>
                         ${caption ? `<p class="memory-caption">${escapeHtml(caption)}</p>` : ''}
-                        ${m.location ? `<div class="card-location"><i class="bi bi-geo-alt-fill"></i><span>${escapeHtml(m.location)}</span></div>` : ''}
+                        ${(m.location || m.addedBy) ? `
+                            <div class="card-footer-meta">
+                                ${m.location ? `<div class="card-location"><i class="bi bi-geo-alt-fill"></i><span>${escapeHtml(m.location)}</span></div>` : ''}
+                                ${m.addedBy ? `<div class="card-added-by"><i class="bi bi-person-heart text-accent"></i><span>${escapeHtml(m.addedBy)}</span></div>` : ''}
+                            </div>
+                        ` : ''}
                     </div>
                 </article>
             </div>
@@ -559,7 +1363,12 @@
                             </div>
                             <h3 class="memory-title mb-2">${escapeHtml(m.title)}</h3>
                             <p class="memory-caption mb-0">${escapeHtml(m.caption || (m.fileName ? `Saved file: ${m.fileName}` : ''))}</p>
-                            ${m.location ? `<div class="card-location"><i class="bi bi-geo-alt-fill"></i><span>${escapeHtml(m.location)}</span></div>` : ''}
+                            ${(m.location || m.addedBy) ? `
+                                <div class="card-footer-meta">
+                                    ${m.location ? `<div class="card-location"><i class="bi bi-geo-alt-fill"></i><span>${escapeHtml(m.location)}</span></div>` : ''}
+                                    ${m.addedBy ? `<div class="card-added-by"><i class="bi bi-person-heart text-accent"></i><span>Added by ${escapeHtml(m.addedBy)}</span></div>` : ''}
+                                </div>
+                            ` : ''}
                         </div>
                     </div>
                 </article>
@@ -719,6 +1528,8 @@
         let lng = hasCoords(state.pickerLat, state.pickerLng) ? Number(state.pickerLng) : null;
 
         els.saveMemoryBtn.disabled = true;
+        const originalBtnHtml = els.saveMemoryBtn.innerHTML;
+        const cloudMode = isCloudReady();
 
         const locationChanged = state.editingId && location.toLowerCase() !== state.initialEditLocation.trim().toLowerCase();
         if (location && (!hasCoords(lat, lng) || (locationChanged && !state.pinTouched))) {
@@ -736,9 +1547,11 @@
             const existing = state.memories.find(m => m.id === state.editingId);
             if (!existing) {
                 els.saveMemoryBtn.disabled = false;
+                els.saveMemoryBtn.innerHTML = originalBtnHtml;
                 return;
             }
-            Object.assign(existing, {
+            const updatedMem = {
+                ...existing,
                 title: titleInput || existing.title,
                 date,
                 location,
@@ -747,30 +1560,45 @@
                 category,
                 favorite,
                 caption
-            });
+            };
 
             try {
-                await idbPut(STORE_MEMORIES, existing);
-                await loadMemories();
+                if (cloudMode) {
+                    markSelfAction(updatedMem.id);
+                    const { error } = await state.supabase
+                        .from('memories')
+                        .update(memoryToCloudRow(updatedMem))
+                        .eq('id', updatedMem.id);
+                    if (error) throw error;
+                    Object.assign(existing, updatedMem);
+                } else {
+                    Object.assign(existing, updatedMem);
+                    await idbPut(STORE_MEMORIES, existing);
+                    await loadLocalMemories();
+                }
                 applyFiltersAndRender();
                 uploadModal.hide();
                 showToast('Memory updated.', 'success');
             } catch (err) {
                 console.error(err);
-                showToast('Could not update memory.', 'danger');
+                showToast(getErrorMessage(err, 'Could not update memory.'), 'danger');
                 els.saveMemoryBtn.disabled = false;
+                els.saveMemoryBtn.innerHTML = originalBtnHtml;
             }
             return;
         }
+
+        const addedBy = cloudMode ? (state.vault.display_name || '') : '';
 
         try {
             if (state.uploadMode === 'note') {
                 if (!caption && !titleInput) {
                     showToast('Please write a message or title for your note.', 'warning');
                     els.saveMemoryBtn.disabled = false;
+                    els.saveMemoryBtn.innerHTML = originalBtnHtml;
                     return;
                 }
-                await idbPut(STORE_MEMORIES, {
+                const newNote = {
                     id: createId(),
                     title: titleInput || 'A Love Note',
                     caption: caption || titleInput,
@@ -779,44 +1607,84 @@
                     mimeType: 'text/plain',
                     fileName: '',
                     fileSize: caption.length,
+                    storagePath: null,
                     blob: null,
                     favorite,
+                    addedBy,
                     createdAt: Date.now()
-                });
-                showToast('Love note saved!', 'success');
+                };
+                if (cloudMode) {
+                    els.saveMemoryBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Saving...';
+                    markSelfAction(newNote.id);
+                    const { error } = await state.supabase.from('memories').insert(memoryToCloudRow(newNote));
+                    if (error) throw error;
+                    state.memories.unshift(newNote);
+                } else {
+                    await idbPut(STORE_MEMORIES, newNote);
+                    await loadLocalMemories();
+                }
+                showToast(cloudMode ? 'Love note shared!' : 'Love note saved!', 'success');
             } else {
                 if (!state.selectedFiles.length) {
                     showToast('Please choose at least one file (or switch to Love Note).', 'warning');
                     els.saveMemoryBtn.disabled = false;
+                    els.saveMemoryBtn.innerHTML = originalBtnHtml;
                     return;
                 }
                 const multi = state.selectedFiles.length > 1;
                 for (let i = 0; i < state.selectedFiles.length; i++) {
                     const file = state.selectedFiles[i];
+                    if (cloudMode) {
+                        els.saveMemoryBtn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span>Uploading ${i + 1}/${state.selectedFiles.length}...`;
+                    }
+                    const id = createId();
                     const fallbackTitle = capitalizeFirst(stripExtension(file.name)) || 'Untitled Memory';
-                    await idbPut(STORE_MEMORIES, {
-                        id: createId(),
+                    const newMem = {
+                        id,
                         title: titleInput ? (multi ? `${titleInput} (${i + 1})` : titleInput) : fallbackTitle,
                         caption, date, location, lat, lng, category,
                         fileType: detectFileType(file.type, file.name),
                         mimeType: file.type || 'application/octet-stream',
                         fileName: file.name,
                         fileSize: file.size,
-                        blob: file,
+                        storagePath: null,
+                        blob: cloudMode ? null : file,
                         favorite,
+                        addedBy,
                         createdAt: Date.now() + i
-                    });
+                    };
+
+                    if (cloudMode) {
+                        const storagePath = await uploadMediaToCloud(file, id);
+                        newMem.storagePath = storagePath;
+                        markSelfAction(id);
+                        const { error } = await state.supabase.from('memories').insert(memoryToCloudRow(newMem));
+                        if (error) {
+                            await state.supabase.storage.from(STORAGE_BUCKET).remove([storagePath]).catch(() => {});
+                            throw error;
+                        }
+                        state.memories.unshift(newMem);
+                    } else {
+                        await idbPut(STORE_MEMORIES, newMem);
+                    }
                 }
-                showToast(multi ? `${state.selectedFiles.length} memories saved!` : 'Memory saved!', 'success');
+                if (!cloudMode) await loadLocalMemories();
+                showToast(
+                    cloudMode
+                        ? (multi ? `${state.selectedFiles.length} memories shared!` : 'Memory shared!')
+                        : (multi ? `${state.selectedFiles.length} memories saved!` : 'Memory saved!'),
+                    'success'
+                );
             }
 
-            await loadMemories();
             applyFiltersAndRender();
             uploadModal.hide();
+            if (cloudMode) await ensureSignedUrls(state.memories);
         } catch (err) {
             console.error(err);
-            showToast('Failed to save memory. Storage may be full.', 'danger');
+            showToast(getErrorMessage(err, 'Failed to save memory. Storage may be full.'), 'danger');
             els.saveMemoryBtn.disabled = false;
+            els.saveMemoryBtn.innerHTML = originalBtnHtml;
         }
     }
 
@@ -825,11 +1693,22 @@
         if (!mem) return;
         mem.favorite = !mem.favorite;
         try {
-            await idbPut(STORE_MEMORIES, mem);
+            if (isCloudReady()) {
+                markSelfAction(id);
+                const { error } = await state.supabase
+                    .from('memories')
+                    .update({ favorite: mem.favorite, updated_at: new Date().toISOString() })
+                    .eq('id', id);
+                if (error) throw error;
+            } else {
+                await idbPut(STORE_MEMORIES, mem);
+            }
             applyFiltersAndRender();
             if (state.viewingId === id) updateViewerFavButton(mem.favorite);
         } catch (err) {
+            mem.favorite = !mem.favorite;
             console.error(err);
+            showToast('Could not update favorite.', 'danger');
         }
     }
 
@@ -850,6 +1729,13 @@
         els.viewerDate.textContent = formatNiceDate(mem.date);
         els.viewerCaption.textContent = mem.caption || (mem.fileType === 'note' ? '' : 'No story added yet.');
 
+        if (mem.addedBy) {
+            els.viewerAddedBy.innerHTML = `<i class="bi bi-person-heart text-accent"></i><span>Added by ${escapeHtml(mem.addedBy)}</span>`;
+            els.viewerAddedBy.classList.remove('d-none');
+        } else {
+            els.viewerAddedBy.classList.add('d-none');
+        }
+
         if (mem.location || hasCoords(mem.lat, mem.lng)) {
             const label = mem.location || `${Number(mem.lat).toFixed(4)}, ${Number(mem.lng).toFixed(4)}`;
             const hint = hasCoords(mem.lat, mem.lng) ? '' : ' · Tap to pin';
@@ -865,26 +1751,47 @@
         els.viewerMeta.innerHTML = metaParts.join(' · ');
 
         updateViewerFavButton(mem.favorite);
-        els.viewerDownloadBtn.classList.toggle('d-none', mem.fileType === 'note' && !mem.blob);
+        els.viewerDownloadBtn.classList.toggle('d-none', mem.fileType === 'note' && !mem.blob && !mem.storagePath);
 
         const showNav = state.filtered.length > 1 && state.filtered.some(m => m.id === mem.id);
         els.viewerPrevBtn.classList.toggle('d-none', !showNav);
         els.viewerNextBtn.classList.toggle('d-none', !showNav);
 
-        if (mem.fileType === 'photo' && mem.blob) {
-            state.viewerUrl = URL.createObjectURL(mem.blob);
-            els.viewerMediaContainer.innerHTML = `<img src="${state.viewerUrl}" alt="${escapeHtml(mem.title)}">`;
-        } else if (mem.fileType === 'video' && mem.blob) {
-            state.viewerUrl = URL.createObjectURL(mem.blob);
-            els.viewerMediaContainer.innerHTML = `<video src="${state.viewerUrl}" controls autoplay playsinline></video>`;
-        } else if (mem.fileType === 'audio' && mem.blob) {
-            state.viewerUrl = URL.createObjectURL(mem.blob);
+        const resolveViewerUrl = () => {
+            if (mem.blob) {
+                state.viewerUrl = URL.createObjectURL(mem.blob);
+                return state.viewerUrl;
+            }
+            if (mem.storagePath) {
+                return getCachedSignedUrl(mem.storagePath);
+            }
+            return null;
+        };
+
+        const mediaUrl = resolveViewerUrl();
+        const needsAsyncUrl = mem.storagePath && !mediaUrl && mem.fileType !== 'note';
+
+        if (needsAsyncUrl) {
+            els.viewerMediaContainer.innerHTML = `<div class="media-loading-shimmer" style="min-height:280px;width:100%"><span class="spinner-border text-accent" role="status"></span></div>`;
+            getFreshSignedUrl(mem.storagePath).then(url => {
+                if (url && state.viewingId === mem.id && els.viewerModal.classList.contains('show')) {
+                    renderViewerContent(mem);
+                }
+            });
+            return;
+        }
+
+        if (mem.fileType === 'photo' && mediaUrl) {
+            els.viewerMediaContainer.innerHTML = `<img src="${mediaUrl}" alt="${escapeHtml(mem.title)}">`;
+        } else if (mem.fileType === 'video' && mediaUrl) {
+            els.viewerMediaContainer.innerHTML = `<video src="${mediaUrl}" controls autoplay playsinline></video>`;
+        } else if (mem.fileType === 'audio' && mediaUrl) {
             els.viewerMediaContainer.innerHTML = `
                 <div class="viewer-audio-card">
                     <i class="bi bi-music-note-beamed display-4 mb-3 d-block"></i>
                     <h5 class="mb-1 text-white">${escapeHtml(mem.title)}</h5>
                     <p class="small opacity-75 mb-4">${escapeHtml(mem.fileName || 'Audio Memory')}</p>
-                    <audio src="${state.viewerUrl}" controls class="w-100"></audio>
+                    <audio src="${mediaUrl}" controls class="w-100"></audio>
                 </div>
             `;
         } else if (mem.fileType === 'note') {
@@ -892,12 +1799,11 @@
                 <div class="viewer-note-sheet">
                     <i class="bi bi-heart-fill text-accent fs-3 mb-3 d-block"></i>
                     <div class="viewer-note-text">${escapeHtml(mem.caption || mem.title)}</div>
-                    <div class="mt-4 small text-muted">${formatNiceDate(mem.date)}</div>
+                    <div class="mt-4 small text-muted">${formatNiceDate(mem.date)}${mem.addedBy ? ` · ${escapeHtml(mem.addedBy)}` : ''}</div>
                 </div>
             `;
-        } else if (mem.mimeType === 'application/pdf' && mem.blob) {
-            state.viewerUrl = URL.createObjectURL(mem.blob);
-            els.viewerMediaContainer.innerHTML = `<iframe src="${state.viewerUrl}" title="${escapeHtml(mem.title)}"></iframe>`;
+        } else if (mem.mimeType === 'application/pdf' && mediaUrl) {
+            els.viewerMediaContainer.innerHTML = `<iframe src="${mediaUrl}" title="${escapeHtml(mem.title)}"></iframe>`;
         } else {
             els.viewerMediaContainer.innerHTML = `
                 <div class="viewer-file-card">
@@ -927,10 +1833,27 @@
         renderViewerContent(next);
     }
 
-    function downloadViewingMemory() {
+    async function downloadViewingMemory() {
         const mem = state.memories.find(m => m.id === state.viewingId);
-        if (!mem?.blob) return;
-        const url = URL.createObjectURL(mem.blob);
+        if (!mem) return;
+
+        let blob = mem.blob;
+        if (!blob && mem.storagePath && isCloudReady()) {
+            try {
+                const { data, error } = await state.supabase.storage
+                    .from(STORAGE_BUCKET)
+                    .download(mem.storagePath);
+                if (error) throw error;
+                blob = data;
+            } catch (err) {
+                console.error(err);
+                showToast('Could not download file.', 'danger');
+                return;
+            }
+        }
+        if (!blob) return;
+
+        const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
         a.download = mem.fileName || mem.title || 'memory';
@@ -944,17 +1867,29 @@
         if (!state.deletingId) return;
         const id = state.deletingId;
         state.deletingId = null;
+        const target = state.memories.find(m => m.id === id);
 
         try {
-            await idbDelete(STORE_MEMORIES, id);
+            if (isCloudReady()) {
+                markSelfAction(id);
+                const { error } = await state.supabase.from('memories').delete().eq('id', id);
+                if (error) throw error;
+                if (target?.storagePath) {
+                    await state.supabase.storage.from(STORAGE_BUCKET).remove([target.storagePath]).catch(() => {});
+                    state.signedUrlCache.delete(target.storagePath);
+                }
+                state.memories = state.memories.filter(m => m.id !== id);
+            } else {
+                await idbDelete(STORE_MEMORIES, id);
+                await loadLocalMemories();
+            }
             deleteModal.hide();
             if (state.viewingId === id) viewerModal.hide();
-            await loadMemories();
             applyFiltersAndRender();
             showToast('Memory removed.', 'success');
         } catch (err) {
             console.error(err);
-            showToast('Could not delete memory.', 'danger');
+            showToast(getErrorMessage(err, 'Could not delete memory.'), 'danger');
         }
     }
 
@@ -964,6 +1899,7 @@
         els.settingPartnerB.value = state.settings.partnerB || '';
         els.settingStartDate.value = state.settings.startDate || '';
         els.settingMessage.value = state.settings.message || '';
+        updateSyncUI();
         await updateStorageInfo();
         settingsModal.show();
     }
@@ -979,13 +1915,27 @@
         };
 
         try {
-            await idbPut(STORE_SETTINGS, state.settings);
+            if (isCloudReady()) {
+                const { error } = await state.supabase.from('vault_settings').upsert({
+                    vault_id: state.vault.vault_id,
+                    partner_a: state.settings.partnerA,
+                    partner_b: state.settings.partnerB,
+                    start_date: state.settings.startDate,
+                    message: state.settings.message,
+                    updated_at: new Date().toISOString(),
+                    updated_by: state.vault.display_name || ''
+                });
+                if (error) throw error;
+            } else {
+                await idbPut(STORE_SETTINGS, state.settings);
+            }
             renderHero();
+            updateIdentityChipLabels();
             settingsModal.hide();
-            showToast('Saved your settings!', 'success');
+            showToast(isCloudReady() ? 'Saved and synced for both of you!' : 'Saved your settings!', 'success');
         } catch (err) {
             console.error(err);
-            showToast('Could not save settings.', 'danger');
+            showToast(getErrorMessage(err, 'Could not save settings.'), 'danger');
         }
     }
 
@@ -1010,8 +1960,15 @@
 
             for (const m of state.memories) {
                 let dataUrl = null;
-                if (m.blob) {
-                    if (m.blob.size <= MAX_EXPORT_BYTES) dataUrl = await blobToDataUrl(m.blob);
+                let sourceBlob = m.blob;
+                if (!sourceBlob && m.storagePath && isCloudReady() && (!m.fileSize || m.fileSize <= MAX_EXPORT_BYTES)) {
+                    const { data, error } = await state.supabase.storage
+                        .from(STORAGE_BUCKET)
+                        .download(m.storagePath);
+                    if (!error && data) sourceBlob = data;
+                }
+                if (sourceBlob) {
+                    if (sourceBlob.size <= MAX_EXPORT_BYTES) dataUrl = await blobToDataUrl(sourceBlob);
                     else skipped++;
                 }
                 memories.push({
@@ -1028,6 +1985,7 @@
                     fileName: m.fileName,
                     fileSize: m.fileSize,
                     favorite: m.favorite,
+                    addedBy: m.addedBy || '',
                     createdAt: m.createdAt,
                     dataUrl
                 });
@@ -1068,15 +2026,29 @@
             const data = JSON.parse(await file.text());
             if (!data || !Array.isArray(data.memories)) throw new Error('Invalid backup format');
 
+            const cloudMode = isCloudReady();
+
             if (data.settings) {
                 state.settings = { ...DEFAULT_SETTINGS, ...data.settings, key: 'profile' };
-                await idbPut(STORE_SETTINGS, state.settings);
+                if (cloudMode) {
+                    await state.supabase.from('vault_settings').upsert({
+                        vault_id: state.vault.vault_id,
+                        partner_a: state.settings.partnerA,
+                        partner_b: state.settings.partnerB,
+                        start_date: state.settings.startDate,
+                        message: state.settings.message,
+                        updated_at: new Date().toISOString(),
+                        updated_by: state.vault.display_name || ''
+                    });
+                } else {
+                    await idbPut(STORE_SETTINGS, state.settings);
+                }
                 renderHero();
             }
 
             for (const item of data.memories) {
                 const blob = item.dataUrl ? await (await fetch(item.dataUrl)).blob() : null;
-                await idbPut(STORE_MEMORIES, {
+                const mem = {
                     id: item.id || createId(),
                     title: item.title || 'Untitled Memory',
                     caption: item.caption || '',
@@ -1089,16 +2061,33 @@
                     mimeType: item.mimeType || '',
                     fileName: item.fileName || '',
                     fileSize: item.fileSize || (blob ? blob.size : 0),
-                    blob,
+                    storagePath: null,
+                    blob: cloudMode ? null : blob,
                     favorite: Boolean(item.favorite),
+                    addedBy: item.addedBy || (cloudMode ? state.vault.display_name : ''),
                     createdAt: item.createdAt || Date.now()
-                });
+                };
+
+                if (cloudMode) {
+                    if (blob) {
+                        const fileObj = new File([blob], mem.fileName || 'memory', { type: mem.mimeType || blob.type || 'application/octet-stream' });
+                        mem.storagePath = await uploadMediaToCloud(fileObj, mem.id);
+                    }
+                    markSelfAction(mem.id);
+                    const { error } = await state.supabase.from('memories').upsert(memoryToCloudRow(mem));
+                    if (error) throw error;
+                } else {
+                    await idbPut(STORE_MEMORIES, mem);
+                }
             }
 
-            await loadMemories();
-            applyFiltersAndRender();
+            if (cloudMode) await loadCloudData();
+            else {
+                await loadLocalMemories();
+                applyFiltersAndRender();
+            }
             await updateStorageInfo();
-            showToast(`Imported ${data.memories.length} memories!`, 'success');
+            showToast(`Imported ${data.memories.length} memories${cloudMode ? ' to your shared vault' : ''}!`, 'success');
         } catch (err) {
             console.error(err);
             showToast('Could not import backup file.', 'danger');
@@ -1194,8 +2183,9 @@
 
         pinned.forEach(m => {
             const marker = L.marker([Number(m.lat), Number(m.lng)], { icon: createHeartIcon() });
-            const thumbHtml = (m.fileType === 'photo' && m.blob)
-                ? `<img src="${trackUrl('mapPopupUrls', m.blob)}" alt="${escapeHtml(m.title)}" class="love-popup-thumb">`
+            const thumbUrl = m.fileType === 'photo' ? getMediaUrlForThumb(m, 'mapPopupUrls') : null;
+            const thumbHtml = thumbUrl
+                ? `<img src="${thumbUrl}" alt="${escapeHtml(m.title)}" class="love-popup-thumb">`
                 : `<div class="love-popup-placeholder"><i class="bi ${(TYPE_META[m.fileType] || TYPE_META.file).icon}"></i></div>`;
 
             marker.bindPopup(`
@@ -1206,6 +2196,7 @@
                         <div class="love-popup-meta">
                             ${m.location ? `<i class="bi bi-geo-alt-fill text-accent me-1"></i>${escapeHtml(m.location)} · ` : ''}
                             ${formatNiceDate(m.date)}
+                            ${m.addedBy ? `<br><i class="bi bi-person-heart text-accent me-1"></i>${escapeHtml(m.addedBy)}` : ''}
                         </div>
                         <button type="button" class="btn btn-love btn-sm w-100" data-popup-view="${m.id}">View Memory</button>
                     </div>
@@ -1539,7 +2530,7 @@
 
     /* ==================== Sample Memory ==================== */
     async function addSampleMemory() {
-        await idbPut(STORE_MEMORIES, {
+        const sample = {
             id: createId(),
             title: 'The Start of Our Memory Book',
             caption: 'Every photo, silly video, voice message, and little thought we share belongs right here. I love making memories with you.',
@@ -1552,13 +2543,27 @@
             mimeType: 'text/plain',
             fileName: '',
             fileSize: 0,
+            storagePath: null,
             blob: null,
             favorite: true,
+            addedBy: isCloudReady() ? (state.vault.display_name || '') : '',
             createdAt: Date.now()
-        });
-        await loadMemories();
-        applyFiltersAndRender();
-        showToast('Sample memory added! Now upload your own photos or videos.', 'success');
+        };
+        try {
+            if (isCloudReady()) {
+                markSelfAction(sample.id);
+                const { error } = await state.supabase.from('memories').insert(memoryToCloudRow(sample));
+                if (error) throw error;
+                state.memories.unshift(sample);
+            } else {
+                await idbPut(STORE_MEMORIES, sample);
+                await loadLocalMemories();
+            }
+            applyFiltersAndRender();
+            showToast('Sample memory added! Now upload your own photos or videos.', 'success');
+        } catch (err) {
+            showToast(getErrorMessage(err, 'Could not add sample memory.'), 'danger');
+        }
     }
 
     /* ==================== Utilities ==================== */
