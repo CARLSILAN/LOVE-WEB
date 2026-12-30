@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>L O V E</title>
+
+    <!-- Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <!-- Vendor CSS: Bootstrap 5, Bootstrap Icons, Leaflet -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+
+    <!-- App CSS -->
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+    <!-- Navigation -->
+    <nav class="navbar sticky-top love-nav">
+        <div class="container">
+            <a class="navbar-brand d-flex align-items-center gap-2" href="#top">
+                <span class="brand-heart"><i class="bi bi-heart-fill"></i></span>
+                <span class="brand-text">L O V E</span>
+            </a>
+
+            <div class="d-flex align-items-center gap-2 ms-auto">
+                <button class="btn btn-icon-soft" id="navMapBtn" type="button" title="Our places map" aria-label="Our places map">
+                    <i class="bi bi-geo-alt"></i>
+                </button>
+                <button class="btn btn-icon-soft" id="openSettingsBtn" type="button" title="Customize our page" aria-label="Customize our page">
+                    <i class="bi bi-sliders"></i>
+                </button>
+                <button class="btn btn-love d-flex align-items-center gap-2" id="openUploadBtn" type="button">
+                    <i class="bi bi-plus-lg"></i>
+                    <span class="d-none d-sm-inline">Add Memory</span>
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Hero -->
+    <header id="top" class="love-hero">
+        <div class="container">
+            <div class="row align-items-center g-4">
+                <div class="col-lg-8">
+                    <p class="hero-eyebrow mb-2">
+                        <i class="bi bi-stars me-1"></i> Our Digital Scrapbook
+                    </p>
+                    <h1 class="hero-title mb-3" id="heroTitle">My Love &amp; Me</h1>
+                    <p class="hero-subtitle mb-4" id="heroMessage">
+                        A private keepsake for our favorite photos, videos, voice notes, and quiet moments together.
+                    </p>
+
+                    <div class="d-flex flex-column flex-sm-row flex-wrap align-items-stretch align-items-sm-center gap-2 gap-sm-3">
+                        <button class="btn btn-love btn-lg px-4" type="button" id="heroUploadBtn">
+                            <i class="bi bi-cloud-arrow-up me-2"></i>Upload a Memory
+                        </button>
+                        <button class="btn btn-outline-love btn-lg px-4" type="button" id="heroNoteBtn">
+                            <i class="bi bi-feather me-2"></i>Write a Love Note
+                        </button>
+                    </div>
+                </div>
+
+                <div class="col-lg-4">
+                    <div class="counter-card">
+                        <div class="counter-label">Together for</div>
+                        <div class="counter-value" id="daysTogetherCount">—</div>
+                        <div class="counter-detail" id="daysTogetherDetail">Set your anniversary date in settings</div>
+                        <hr class="counter-divider">
+                        <div class="row text-center g-2">
+                            <div class="col-3">
+                                <div class="stat-num" id="statTotal">0</div>
+                                <div class="stat-lbl">Total</div>
+                            </div>
+                            <div class="col-3">
+                                <div class="stat-num" id="statPhotos">0</div>
+                                <div class="stat-lbl">Photos</div>
+                            </div>
+                            <div class="col-3">
+                                <div class="stat-num" id="statVideos">0</div>
+                                <div class="stat-lbl">Videos</div>
+                            </div>
+                            <div class="col-3">
+                                <div class="stat-num" id="statOther">0</div>
+                                <div class="stat-lbl">More</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="container py-5 main-layout">
+
+        <!-- Filter & Controls Toolbar -->
+        <section class="toolbar-panel mb-4" aria-label="Memory filters and search">
+            <div class="row g-3 align-items-center">
+                <div class="col-12 col-xl-7">
+                    <div class="filter-pills d-flex flex-wrap gap-2" id="filterPills" role="group" aria-label="Filter memories by type">
+                        <button class="btn filter-pill active" data-filter="all" type="button">
+                            All <span class="pill-count" id="countAll">0</span>
+                        </button>
+                        <button class="btn filter-pill" data-filter="photo" type="button">
+                            <i class="bi bi-image"></i> Photos <span class="pill-count" id="countPhoto">0</span>
+                        </button>
+                        <button class="btn filter-pill" data-filter="video" type="button">
+                            <i class="bi bi-camera-video"></i> Videos <span class="pill-count" id="countVideo">0</span>
+                        </button>
+                        <button class="btn filter-pill" data-filter="audio" type="button">
+                            <i class="bi bi-music-note-beamed"></i> Audio <span class="pill-count" id="countAudio">0</span>
+                        </button>
+                        <button class="btn filter-pill" data-filter="note" type="button">
+                            <i class="bi bi-envelope-heart"></i> Notes <span class="pill-count" id="countNote">0</span>
+                        </button>
+                        <button class="btn filter-pill" data-filter="file" type="button">
+                            <i class="bi bi-paperclip"></i> Files <span class="pill-count" id="countFile">0</span>
+                        </button>
+                        <button class="btn filter-pill" data-filter="favorite" type="button">
+                            <i class="bi bi-heart-fill text-accent"></i> Favorites <span class="pill-count" id="countFavorite">0</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="col-12 col-xl-5">
+                    <div class="d-flex flex-wrap flex-sm-nowrap gap-2 justify-content-xl-end">
+                        <div class="input-group search-group flex-grow-1">
+                            <span class="input-group-text"><i class="bi bi-search"></i></span>
+                            <input type="search" class="form-control" id="searchInput" placeholder="Search memories...">
+                        </div>
+
+                        <select class="form-select sort-select w-auto" id="sortSelect" aria-label="Sort memories">
+                            <option value="date-desc">Newest</option>
+                            <option value="date-asc">Oldest</option>
+                            <option value="fav-first">Favorites</option>
+                            <option value="title-asc">Title A–Z</option>
+                        </select>
+
+                        <div class="btn-group view-toggle" role="group" aria-label="View layout">
+                            <button type="button" class="btn active" id="viewGridBtn" title="Gallery view" aria-label="Gallery view">
+                                <i class="bi bi-grid"></i>
+                            </button>
+                            <button type="button" class="btn" id="viewTimelineBtn" title="Timeline view" aria-label="Timeline view">
+                                <i class="bi bi-clock-history"></i>
+                            </button>
+                            <button type="button" class="btn" id="viewMapBtn" title="Map view" aria-label="Map view">
+                                <i class="bi bi-geo-alt-fill"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Empty State -->
+        <section id="emptyState" class="empty-state text-center py-5 d-none">
+            <div class="empty-icon mb-3"><i class="bi bi-images"></i></div>
+            <h2 class="empty-title mb-2" id="emptyTitle">Start filling our memory book</h2>
+            <p class="empty-text mx-auto mb-4" id="emptyText">
+                Upload your favorite photos, videos, voice messages, documents, or sweet notes. Everything saves privately right in this browser.
+            </p>
+            <div class="d-flex flex-wrap justify-content-center gap-2">
+                <button type="button" class="btn btn-love px-4" id="emptyUploadBtn">
+                    <i class="bi bi-plus-circle me-2"></i>Add First Memory
+                </button>
+                <button type="button" class="btn btn-outline-love px-4" id="addSampleBtn">
+                    <i class="bi bi-magic me-2"></i>Try a Sample Memory
+                </button>
+            </div>
+        </section>
+
+        <!-- Gallery Grid -->
+        <section id="memoryGrid" class="row g-3 g-md-4" aria-live="polite"></section>
+
+        <!-- Timeline -->
+        <section id="memoryTimeline" class="timeline-wrapper d-none" aria-live="polite"></section>
+
+        <!-- Interactive Map -->
+        <section id="memoryMapSection" class="map-section mt-5" aria-label="Map of our memories">
+            <div class="map-card">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <div>
+                        <h2 class="map-card-title mb-0">
+                            <i class="bi bi-geo-alt-fill text-accent me-1"></i>Places We've Been
+                        </h2>
+                        <p class="small text-muted mb-0" id="mapSummaryText">Every pinned memory appears on our map.</p>
+                    </div>
+                    <button type="button" class="btn btn-outline-love btn-sm px-3" id="fitMapPinsBtn">
+                        <i class="bi bi-arrows-fullscreen me-1"></i>Show All Pins
+                    </button>
+                </div>
+
+                <div class="map-frame position-relative">
+                    <div id="memoriesMap" class="memories-map is-locked"></div>
+                    <button type="button" id="mapLockToggleBtn" class="map-lock-pill" aria-pressed="false">
+                        <i class="bi bi-lock-fill"></i>
+                        <span>Double-tap map to scroll &amp; zoom</span>
+                    </button>
+                </div>
+
+                <div id="unpinnedLocations" class="unpinned-box mt-3 d-none"></div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="love-footer mt-auto py-4">
+        <div class="container d-flex flex-column flex-sm-row justify-content-between align-items-center gap-2">
+            <p class="mb-0 footer-text">
+                Made with <i class="bi bi-heart-fill text-accent mx-1"></i> for <span id="footerCouple">us</span>
+            </p>
+            <p class="mb-0 footer-note">
+                <i class="bi bi-shield-lock me-1"></i>Stored locally in your browser (IndexedDB)
+            </p>
+        </div>
+    </footer>
+
+    <!-- Upload / Edit Modal -->
+    <div class="modal fade" id="uploadModal" tabindex="-1" aria-labelledby="uploadModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+            <form id="memoryForm" class="modal-content love-modal">
+                <div class="modal-header border-0 pb-2">
+                    <div>
+                        <h5 class="modal-title" id="uploadModalLabel">Add a New Memory</h5>
+                        <p class="modal-subtitle mb-0">Upload photos, videos, audio, files, or write a sweet note</p>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+
+                <div class="modal-body pt-2">
+                    <input type="hidden" id="editMemoryId">
+
+                    <ul class="nav nav-pills memory-mode-tabs mb-3 flex-nowrap" id="memoryModeTabs" role="tablist">
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link active" id="modeFileTab" type="button" data-mode="file">
+                                <i class="bi bi-paperclip me-1"></i>Upload File(s)
+                            </button>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link" id="modeNoteTab" type="button" data-mode="note">
+                                <i class="bi bi-envelope-heart me-1"></i>Love Note
+                            </button>
+                        </li>
+                    </ul>
+
+                    <div id="fileDropSection" class="mb-3">
+                        <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Upload photos, videos, audio, or other files">
+                            <input type="file" id="fileInput" class="d-none" multiple accept="image/*,video/*,audio/*,.pdf,.txt,.doc,.docx,.zip">
+                            <div class="dropzone-icon mb-1"><i class="bi bi-cloud-arrow-up"></i></div>
+                            <div class="dropzone-title">Drop photos, videos, or files here</div>
+                            <div class="dropzone-hint">or click to browse from your device (one or multiple files)</div>
+                        </div>
+                        <div id="filePreviewList" class="file-preview-grid mt-3 d-none"></div>
+                    </div>
+
+                    <div class="row g-3">
+                        <div class="col-12 col-md-7">
+                            <label for="memoryTitle" class="form-label">Title</label>
+                            <input type="text" class="form-control love-input" id="memoryTitle" placeholder="e.g., Sunset walk at the beach" autocapitalize="sentences" data-autocap="true">
+                            <div class="form-text" id="titleHint">Optional for uploads — we'll use the file name if left blank.</div>
+                        </div>
+
+                        <div class="col-12 col-md-5">
+                            <label for="memoryDate" class="form-label">Memory Date</label>
+                            <input type="date" class="form-control love-input" id="memoryDate" required>
+                        </div>
+
+                        <div class="col-12">
+                            <label for="memoryLocation" class="form-label">
+                                <i class="bi bi-geo-alt-fill text-accent me-1"></i>Location (where we went or stayed)
+                            </label>
+                            <div class="position-relative" id="locationAutocompleteWrap">
+                                <div class="input-group location-input-group">
+                                    <input type="text" class="form-control love-input" id="memoryLocation" placeholder="Start typing a place (e.g., Boracay Beach, Pasay)" autocomplete="off" autocapitalize="sentences" data-autocap="true" aria-autocomplete="list" aria-controls="locationSuggestions" aria-expanded="false">
+                                    <button class="btn btn-outline-love" type="button" id="findLocationBtn" title="Find this place on the map">
+                                        <i class="bi bi-search me-1"></i>Find
+                                    </button>
+                                    <button class="btn btn-outline-love" type="button" id="togglePickerMapBtn" title="Click on map to drop a pin">
+                                        <i class="bi bi-pin-map me-1"></i><span class="d-none d-sm-inline">Pin</span>
+                                    </button>
+                                </div>
+                                <div id="locationSuggestions" class="location-suggestions d-none" role="listbox" aria-label="Location suggestions"></div>
+                            </div>
+                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-1">
+                                <div class="form-text m-0" id="pinStatus">Start typing to pick a place suggestion, or tap Pin to drop a heart on the map.</div>
+                                <button type="button" class="btn btn-link btn-sm text-accent p-0 text-decoration-none d-none" id="clearPinBtn">Clear pin</button>
+                            </div>
+                            <div id="pickerMapWrapper" class="picker-map-wrapper mt-2 d-none">
+                                <div id="pickerMap" class="picker-map"></div>
+                                <div class="small text-muted mt-1">Tap anywhere on the map (or drag the heart pin) to set the exact spot.</div>
+                            </div>
+                        </div>
+
+                        <div class="col-12 col-md-7">
+                            <label for="memoryCategory" class="form-label">Collection / Tag</label>
+                            <select class="form-select love-input" id="memoryCategory">
+                                <option value="Date Night">Date Night</option>
+                                <option value="Travel">Travel</option>
+                                <option value="Milestone">Milestone</option>
+                                <option value="Everyday">Everyday</option>
+                                <option value="Celebration">Celebration</option>
+                                <option value="Love Note">Love Note</option>
+                                <option value="Special">Special</option>
+                            </select>
+                        </div>
+
+                        <div class="col-12 col-md-5 d-flex align-items-end">
+                            <div class="form-check form-switch fav-switch mb-2">
+                                <input class="form-check-input" type="checkbox" role="switch" id="memoryFavorite">
+                                <label class="form-check-label" for="memoryFavorite">
+                                    <i class="bi bi-heart-fill text-accent me-1"></i>Mark as favorite
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="col-12">
+                            <label for="memoryCaption" class="form-label" id="captionLabel">Story or Caption</label>
+                            <textarea class="form-control love-input" id="memoryCaption" rows="3" placeholder="Write what made this moment special..." autocapitalize="sentences" data-autocap="true"></textarea>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="modal-footer border-0 pt-2">
+                    <button type="button" class="btn btn-light rounded-pill px-4" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-love px-4" id="saveMemoryBtn">
+                        <i class="bi bi-heart-fill me-2"></i>Save Memory
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Memory Viewer Lightbox -->
+    <div class="modal fade" id="viewerModal" tabindex="-1" aria-labelledby="viewerTitle" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable modal-fullscreen-md-down">
+            <div class="modal-content love-modal viewer-modal-content overflow-hidden">
+                <div class="row g-0 viewer-layout-row">
+                    <div class="col-12 col-lg-8 viewer-media-col d-flex align-items-center justify-content-center position-relative">
+                        <button type="button" class="btn viewer-nav viewer-prev" id="viewerPrevBtn" title="Previous memory" aria-label="Previous memory">
+                            <i class="bi bi-chevron-left"></i>
+                        </button>
+                        <div id="viewerMediaContainer" class="viewer-media-container w-100 h-100 d-flex align-items-center justify-content-center"></div>
+                        <button type="button" class="btn viewer-nav viewer-next" id="viewerNextBtn" title="Next memory" aria-label="Next memory">
+                            <i class="bi bi-chevron-right"></i>
+                        </button>
+                    </div>
+
+                    <div class="col-12 col-lg-4 d-flex flex-column viewer-details-col">
+                        <div class="p-3 p-md-4 border-bottom d-flex justify-content-between align-items-start gap-2">
+                            <div class="min-w-0">
+                                <span class="badge category-badge mb-2" id="viewerCategory">Special</span>
+                                <h4 class="viewer-title mb-1 text-break" id="viewerTitle">Memory Title</h4>
+                                <div class="viewer-date" id="viewerDate"></div>
+                                <button type="button" class="btn viewer-location-link mt-2 d-none" id="viewerLocationBtn"></button>
+                            </div>
+                            <button type="button" class="btn-close flex-shrink-0" data-bs-dismiss="modal" aria-label="Close"></button>
+                        </div>
+
+                        <div class="p-3 p-md-4 flex-grow-1 overflow-auto">
+                            <p class="viewer-caption mb-3" id="viewerCaption"></p>
+                            <div class="viewer-meta small text-muted text-break" id="viewerMeta"></div>
+                        </div>
+
+                        <div class="p-3 border-top bg-tint d-flex flex-wrap gap-2 justify-content-between align-items-center">
+                            <div class="d-flex gap-2">
+                                <button type="button" class="btn btn-icon-soft" id="viewerFavBtn" title="Toggle favorite" aria-label="Toggle favorite">
+                                    <i class="bi bi-heart"></i>
+                                </button>
+                                <button type="button" class="btn btn-icon-soft" id="viewerDownloadBtn" title="Download file" aria-label="Download file">
+                                    <i class="bi bi-download"></i>
+                                </button>
+                                <button type="button" class="btn btn-icon-soft" id="viewerEditBtn" title="Edit memory" aria-label="Edit memory">
+                                    <i class="bi bi-pencil"></i>
+                                </button>
+                            </div>
+                            <button type="button" class="btn btn-outline-danger btn-sm rounded-pill px-3" id="viewerDeleteBtn">
+                                <i class="bi bi-trash3 me-1"></i>Delete
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div class="modal fade" id="settingsModal" tabindex="-1" aria-labelledby="settingsModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+            <form id="settingsForm" class="modal-content love-modal">
+                <div class="modal-header border-0 pb-2">
+                    <div>
+                        <h5 class="modal-title" id="settingsModalLabel">Personalize Our Space</h5>
+                        <p class="modal-subtitle mb-0">Customize your names, anniversary, and message</p>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+
+                <div class="modal-body pt-2">
+                    <div class="row g-3">
+                        <div class="col-12 col-sm-6">
+                            <label for="settingPartnerA" class="form-label">Your Name</label>
+                            <input type="text" class="form-control love-input" id="settingPartnerA" placeholder="e.g., Alex" autocapitalize="words" data-autocap="true">
+                        </div>
+                        <div class="col-12 col-sm-6">
+                            <label for="settingPartnerB" class="form-label">Her Name</label>
+                            <input type="text" class="form-control love-input" id="settingPartnerB" placeholder="e.g., My Love" autocapitalize="words" data-autocap="true">
+                        </div>
+                        <div class="col-12">
+                            <label for="settingStartDate" class="form-label">Anniversary / Day We Started</label>
+                            <input type="date" class="form-control love-input" id="settingStartDate">
+                        </div>
+                        <div class="col-12">
+                            <label for="settingMessage" class="form-label">Hero Message</label>
+                            <textarea class="form-control love-input" id="settingMessage" rows="2" placeholder="Write a short dedication..." autocapitalize="sentences" data-autocap="true"></textarea>
+                        </div>
+                    </div>
+
+                    <hr class="my-4">
+
+                    <div class="storage-box p-3 rounded-3 mb-3">
+                        <div class="d-flex justify-content-between align-items-center mb-1 gap-2">
+                            <span class="fw-semibold small"><i class="bi bi-hdd me-1"></i>Browser Storage</span>
+                            <span class="small text-muted text-end" id="storageText">Checking...</span>
+                        </div>
+                        <div class="progress storage-progress">
+                            <div class="progress-bar bg-accent storage-bar" id="storageBar" role="progressbar"></div>
+                        </div>
+                    </div>
+
+                    <div class="d-flex flex-wrap gap-2">
+                        <button type="button" class="btn btn-outline-love btn-sm flex-grow-1" id="exportBackupBtn">
+                            <i class="bi bi-download me-1"></i>Export Backup
+                        </button>
+                        <label class="btn btn-outline-love btn-sm flex-grow-1 mb-0" for="importBackupInput">
+                            <i class="bi bi-upload me-1"></i>Import Backup
+                        </label>
+                        <input type="file" id="importBackupInput" accept=".json,application/json" class="d-none">
+                    </div>
+                    <div class="form-text mt-2">
+                        Backup exports your notes, metadata, locations, and files up to 25 MB each as a JSON file.
+                    </div>
+                </div>
+
+                <div class="modal-footer border-0 pt-2">
+                    <button type="button" class="btn btn-light rounded-pill px-4" data-bs-dismiss="modal">Close</button>
+                    <button type="submit" class="btn btn-love px-4">Save Changes</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Delete Confirmation Modal -->
+    <div class="modal fade" id="deleteModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered modal-sm">
+            <div class="modal-content love-modal text-center p-3">
+                <div class="modal-body">
+                    <div class="delete-icon mx-auto mb-3"><i class="bi bi-trash3"></i></div>
+                    <h5 class="mb-2">Delete this memory?</h5>
+                    <p class="small text-muted mb-4">This will permanently remove it from this browser.</p>
+                    <div class="d-flex gap-2 justify-content-center">
+                        <button type="button" class="btn btn-light rounded-pill px-3" data-bs-dismiss="modal">Keep it</button>
+                        <button type="button" class="btn btn-danger rounded-pill px-3" id="confirmDeleteBtn">Delete</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Container -->
+    <div class="toast-container position-fixed bottom-0 end-0 p-3" id="toastContainer"></div>
+
+    <!-- Vendor JS: Bootstrap 5, Leaflet -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+    <!-- App JS -->
+    <script src="app.js"></script>
+</body>
+</html>
